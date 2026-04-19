@@ -1,0 +1,23 @@
+import type { Metadata } from "next";
+import "./globals.css";
+import { Providers } from "@/components/Providers";
+import AppShell from "@/components/AppShell";
+import { Toaster } from "react-hot-toast";
+
+export const metadata: Metadata = {
+  title: "Office Ledger",
+  description: "Modern multi-office operations, people, and workspace management.",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <body className="min-h-screen text-slate-900">
+        <Providers>
+          <AppShell>{children}</AppShell>
+          <Toaster position="bottom-right" />
+        </Providers>
+      </body>
+    </html>
+  );
+}

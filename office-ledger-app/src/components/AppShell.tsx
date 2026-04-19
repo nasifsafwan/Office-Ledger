@@ -1,0 +1,539 @@
+"use client";
+
+import { useEffect, useState, useRef } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { signOut, useSession } from "next-auth/react";
+import {
+  Flag,
+  LogOut,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Waypoints,
+  X,
+} from "lucide-react";
+import { getDashboardNavForRole, getDashboardPathForRole, getNavigationItem, PUBLIC_ROUTES } from "@/lib/navigation";
+import { getUnseenNoticeIds, markNoticesSeen } from "@/lib/notice-read-state";
+import {
+  clearSessionLifecycle,
+  hasBrowserSession,
+  hasTabSessionReady,
+  markSessionReady,
+  unregisterSessionTab,
+} from "@/lib/session-lifecycle";
+import { useWorkspaceStore } from "@/lib/workspace-store";
+import { BrandMark } from "@/components/app/brand-mark";
+import toast from "react-hot-toast";
+
+const SIDEBAR_KEY = "ol-sidebar-collapsed";
+
+function matchesPath(currentPath: string, href: string) {
+  if (href === "/") {
+    return currentPath === "/";
+  }
+  return currentPath.startsWith(href);
+}
+
+/* ── Collapsible sidebar nav item ── */
+function SidebarNavItem({
+  item,
+  active,
+  collapsed,
+  onClick,
+}: {
+  item: { href: string; label: string; description?: string; icon: React.ElementType };
+  active: boolean;
+  collapsed: boolean;
+  onClick?: () => void;
+}) {
+  const Icon = item.icon;
+  return (
+    <Link
+      href={item.href}
+      onClick={onClick}
+      title={collapsed ? item.label : undefined}
+      aria-current={active ? "page" : undefined}
+        className={`sidebar-nav-item ${active ? "sidebar-nav-item-active" : ""} ${collapsed ? "justify-center px-0" : ""}`}
+    >
+      <span
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+          active
+            ? "bg-[linear-gradient(135deg,#6c5ba4_0%,#2aaad5_55%,#0f848a_100%)] text-white shadow-[0_6px_16px_-4px_rgba(108,91,164,0.45)]"
+            : "bg-slate-100 text-slate-500 group-hover:bg-slate-200"
+        }`}
+      >
+        <Icon className="h-4.5 w-4.5 h-[18px] w-[18px]" />
+      </span>
+      {!collapsed && (
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{item.label}</span>
+        </span>
+      )}
+    </Link>
+  );
+}
+
+export default function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { data: session, status } = useSession();
+  const { snapshot, setSnapshot } = useWorkspaceStore();
+  const [collapsed, setCollapsed] = useState(() => {
+    if (typeof window === "undefined") {
+      return false;
+    }
+
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isPublicRoute = PUBLIC_ROUTES.has(pathname);
+  const role = session?.user?.role;
+  const currentUserId = session?.user?.id;
+  const currentLocationId = session?.user?.locationId;
+
+  const requiresWorkspaceSetup = role === "manager" && !currentLocationId;
+  const requiresWorkspaceJoin = role === "employee" && !currentLocationId;
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(SIDEBAR_KEY, String(next)); } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  // ── Session lifecycle ──────────────────────────────────────
+
+  useEffect(() => {
+    if (isPublicRoute || status !== "authenticated") return;
+    const tabReady = hasTabSessionReady();
+    const browserReady = hasBrowserSession();
+    if (!tabReady && !browserReady) {
+      clearSessionLifecycle();
+      void signOut({ redirect: false }).finally(() => {
+        router.replace("/login");
+        router.refresh();
+      });
+      return;
+    }
+    markSessionReady();
+  }, [isPublicRoute, router, status]);
+
+  useEffect(() => {
+    if (isPublicRoute || status !== "authenticated") return;
+    markSessionReady();
+    const handlePageHide = () => { unregisterSessionTab(); };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => { window.removeEventListener("pagehide", handlePageHide); };
+  }, [isPublicRoute, status]);
+
+  // ── Workspace sync ─────────────────────────────────────────
+
+  useEffect(() => {
+    if (isPublicRoute || status !== "authenticated") return;
+
+    if (!currentLocationId) {
+      setSnapshot((current) => {
+        const nextJoinedUserIds = currentUserId
+          ? current.joinedUserIds.filter((id) => id !== currentUserId)
+          : current.joinedUserIds;
+        const alreadyReset =
+          current.office.name === "" &&
+          current.office.address === "" &&
+          current.office.region === "" &&
+          current.office.inviteCode === "______" &&
+          !current.office.onboardingComplete &&
+          nextJoinedUserIds.length === current.joinedUserIds.length;
+        if (alreadyReset) return current;
+        return {
+          ...current,
+          office: {
+            ...current.office,
+            name: "",
+            address: "",
+            region: "",
+            inviteCode: "______",
+            onboardingComplete: false,
+          },
+          joinedUserIds: nextJoinedUserIds,
+        };
+      });
+      return;
+    }
+
+    let cancelled = false;
+
+    const syncWorkspace = async () => {
+      try {
+        const [workspaceResponse, attendanceResponse, noticesResponse, complaintsResponse, tasksResponse, meetingsResponse] = await Promise.all([
+          fetch("/api/workspaces/current", { cache: "no-store" }),
+          fetch("/api/attendance", { cache: "no-store" }),
+          fetch("/api/notices", { cache: "no-store" }),
+          fetch("/api/complaints", { cache: "no-store" }),
+          fetch("/api/tasks", { cache: "no-store" }),
+          fetch("/api/meetings", { cache: "no-store" }),
+        ]);
+        if (!workspaceResponse.ok) return;
+        const data = await workspaceResponse.json();
+        const attendanceData = attendanceResponse.ok ? await attendanceResponse.json() : { attendance: [] };
+        const noticesData = noticesResponse.ok ? await noticesResponse.json() : { notices: [] };
+        const complaintsData = complaintsResponse.ok ? await complaintsResponse.json() : { complaints: [] };
+        const tasksData = tasksResponse.ok ? await tasksResponse.json() : { tasks: [] };
+        const meetingsData = meetingsResponse.ok ? await meetingsResponse.json() : { meetings: [] };
+        if (cancelled || !data.workspace) return;
+
+        setSnapshot((current) => ({
+          ...current,
+          office: {
+            ...current.office,
+            name: data.workspace.name,
+            address: data.workspace.address,
+            region: data.workspace.address,
+            timezone: data.workspace.timezone,
+            inviteCode: data.workspace.inviteCode,
+            capacity: data.workspace.capacity ?? 0,
+            onboardingComplete: true,
+          },
+          settings: {
+            officeStartTime: data.workspace.officeStartTime ?? current.settings.officeStartTime,
+            officeEndTime: data.workspace.officeEndTime ?? current.settings.officeEndTime,
+            lateThresholdMinutes: data.workspace.lateThresholdMinutes ?? current.settings.lateThresholdMinutes,
+            weekendDays: Array.isArray(data.workspace.weekendDays) ? data.workspace.weekendDays : current.settings.weekendDays,
+            remoteDaysPerWeek: data.workspace.remoteDaysPerWeek ?? current.settings.remoteDaysPerWeek,
+            requireManagerApproval: data.workspace.requireManagerApproval ?? current.settings.requireManagerApproval,
+            scheduledBreaks: Array.isArray(data.workspace.scheduledBreaks)
+              ? data.workspace.scheduledBreaks
+              : current.settings.scheduledBreaks,
+          },
+          joinedUserIds: currentUserId
+            ? Array.from(new Set([...current.joinedUserIds, currentUserId]))
+            : current.joinedUserIds,
+          attendance: Array.isArray(attendanceData.attendance) ? attendanceData.attendance : current.attendance,
+          meetings: Array.isArray(meetingsData.meetings) ? meetingsData.meetings : current.meetings,
+          tasks: Array.isArray(tasksData.tasks) ? tasksData.tasks : current.tasks,
+          complaints: Array.isArray(complaintsData.complaints) ? complaintsData.complaints : current.complaints,
+          notices: Array.isArray(noticesData.notices) ? noticesData.notices : current.notices,
+        }));
+      } catch { return; }
+    };
+
+    void syncWorkspace();
+    const interval = window.setInterval(() => { void syncWorkspace(); }, 15000);
+    return () => { cancelled = true; window.clearInterval(interval); };
+  }, [currentLocationId, currentUserId, isPublicRoute, setSnapshot, status]);
+
+  useEffect(() => {
+    if (!isPublicRoute && (requiresWorkspaceSetup || requiresWorkspaceJoin) && pathname !== "/setup-office") {
+      router.replace("/setup-office");
+    }
+  }, [isPublicRoute, pathname, requiresWorkspaceJoin, requiresWorkspaceSetup, router]);
+
+  // ── Meeting Notifications ───────────────────────────────────
+
+  const prevMeetingsRef = useRef(snapshot.meetings);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isPublicRoute || status !== "authenticated") return;
+    
+    const prev = prevMeetingsRef.current;
+    const curr = snapshot.meetings;
+
+    if (prev.length > 0 && curr.length > prev.length) {
+      const newMeetings = curr.filter((m) => !prev.find((p) => p.id === m.id));
+      newMeetings.forEach((meeting) => {
+        if (meeting.organizerId !== currentUserId) {
+          toast.success(`New meeting scheduled by ${meeting.organizerName}`, {
+            duration: 6000,
+            iconTheme: { primary: '#0ea5e9', secondary: '#fff' },
+          });
+
+          if ("Notification" in window && Notification.permission === "granted") {
+            try {
+              new Notification(`New Meeting: ${meeting.title}`, {
+                body: `${meeting.organizerName} scheduled a meeting for ${meeting.startTime}`,
+              });
+            } catch {
+              // ignore
+            }
+          }
+        }
+      });
+    }
+    prevMeetingsRef.current = curr;
+  }, [snapshot.meetings, currentUserId, isPublicRoute, status]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || isPublicRoute || !currentUserId || !pathname.startsWith("/notices")) return;
+    markNoticesSeen(snapshot.notices.map((notice) => notice.id), currentUserId);
+  }, [currentUserId, isPublicRoute, pathname, snapshot.notices]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || isPublicRoute) {
+      return;
+    }
+
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  }, [isPublicRoute, pathname]);
+
+  if (isPublicRoute) return <>{children}</>;
+
+  const hasValidBrowserSession =
+    status !== "authenticated" || hasTabSessionReady() || hasBrowserSession();
+
+  if (status === "loading" || !hasValidBrowserSession) {
+    return <div className="min-h-screen" style={{ background: "#eeeef7" }} />;
+  }
+
+  const currentItem = getNavigationItem(pathname);
+  const dashboardNav = getDashboardNavForRole(role);
+  const navItems = requiresWorkspaceSetup || requiresWorkspaceJoin
+    ? dashboardNav.filter((item) => item.href === "/setup-office")
+    : dashboardNav.filter((item) => item.href !== "/setup-office");
+  const workspaceName = snapshot.office.name || "No workspace yet";
+  const workspaceAddress = snapshot.office.address || "Create a workspace to add address details";
+  const accountName = session?.user?.name ?? "Workspace user";
+  const hasUnseenNotices =
+    typeof window !== "undefined" &&
+    !pathname.startsWith("/notices") &&
+    Boolean(currentUserId) &&
+    getUnseenNoticeIds(snapshot.notices, currentUserId).length > 0;
+  const dashboardHref = getDashboardPathForRole(role);
+
+  const handleLogout = () => {
+    clearSessionLifecycle();
+    void signOut({ callbackUrl: "/login" });
+  };
+
+  return (
+    <div className="min-h-screen">
+      <div className="mx-auto flex min-h-screen max-w-[1680px]">
+
+        {/* ── Desktop Sidebar ──────────────────────────────── */}
+        <aside
+          className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-white/10 bg-[linear-gradient(180deg,rgba(17,17,34,0.98)_0%,rgba(50,52,103,0.96)_38%,rgba(65,54,99,0.94)_68%,rgba(10,88,92,0.9)_100%)] py-6 backdrop-blur-2xl lg:flex transition-all duration-300 ease-in-out ${
+            collapsed ? "w-[80px] px-3" : "w-[268px] px-5"
+          }`}
+          style={{ boxShadow: "2px 0 30px rgba(30, 41, 59, 0.28)" }}
+        >
+          {/* Header section with Toggle moved to Top */}
+          <div className={`relative mb-7 flex items-center ${collapsed ? "flex-col gap-4" : "justify-between pr-2"}`}>
+            <BrandMark compact={collapsed} href={dashboardHref} />
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg text-[#d4eef7]/75 hover:bg-white/10 hover:text-white transition-colors ${collapsed ? "" : ""}`}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="h-5 w-5" />
+              ) : (
+                <PanelLeftClose className="h-5 w-5" />
+              )}
+            </button>
+          </div>
+
+          <div className={`space-y-5 ${collapsed ? "flex flex-col items-center" : ""}`}>
+            {!collapsed && role !== "superadmin" && (
+              <div className="rounded-2xl border border-white/10 bg-[linear-gradient(135deg,rgba(255,255,255,0.08)_0%,rgba(170,221,238,0.10)_52%,rgba(255,170,0,0.10)_100%)] px-4 py-4 text-white shadow-[0_20px_44px_-22px_rgba(0,0,0,0.55)] animate-fade-in-up">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-[#d4eef7]/80">Live workspace</p>
+                    <h2 className="font-display truncate text-xl tracking-[-0.04em]">{workspaceName}</h2>
+                  </div>
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/10">
+                    <Waypoints className="h-4 w-4 text-[#aaddee]" />
+                  </span>
+                </div>
+                <div className="mt-4 space-y-2 text-xs text-slate-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="shrink-0">Address</span>
+                    <span className="min-w-0 truncate text-right font-semibold text-white">{workspaceAddress}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Timezone</span>
+                    <span className="font-semibold text-white">{snapshot.office.timezone}</span>
+                  </div>
+                  {role !== "employee" && (
+                    <div className="flex items-center justify-between">
+                      <span>Invite code</span>
+                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 font-semibold tracking-[0.22em] text-[#d4eef7]">
+                        {snapshot.office.inviteCode}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {collapsed && role !== "superadmin" && (
+              <div
+                title={workspaceName}
+                className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 shadow-[0_6px_16px_-4px_rgba(15,23,42,0.6)]"
+              >
+                <Waypoints className="h-4 w-4 text-[#aaddee]" />
+              </div>
+            )}
+          </div>
+
+          {/* Nav items */}
+          <nav className="mt-7 flex-1 space-y-1">
+            {navItems.map((item) => (
+              <SidebarNavItem
+                key={item.href}
+                item={item}
+                active={matchesPath(pathname, item.href)}
+                collapsed={collapsed}
+              />
+            ))}
+          </nav>
+
+          {/* Bottom section (cleans up icons here) */}
+          <div className="space-y-2 border-t border-white/10 pt-4">
+            {!collapsed && (
+              <div className="rounded-xl border border-white/10 bg-white/6 px-3 py-3 backdrop-blur-md">
+                <p className="text-[10px] font-bold uppercase tracking-[0.24em] text-[#d4eef7]/55">Signed in as</p>
+                <p className="mt-0.5 truncate text-sm font-semibold text-white/88">{accountName}</p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Sign out"
+              className={`sidebar-nav-item w-full text-white/72 hover:text-white ${collapsed ? "justify-center" : ""}`}
+            >
+              <LogOut className="h-4 w-4 shrink-0" />
+              {!collapsed && <span className="truncate text-sm">Sign out</span>}
+            </button>
+          </div>
+        </aside>
+
+        {/* ── Main content area ────────────────────────────── */}
+        <div className="flex min-w-0 flex-1 flex-col">
+
+          {/* Top header bar */}
+          <header className="sticky top-0 z-40 border-b border-white/10 bg-[linear-gradient(90deg,rgba(50,52,103,0.97)_0%,rgba(65,54,99,0.95)_52%,rgba(10,88,92,0.92)_100%)] backdrop-blur-2xl" style={{ boxShadow: "0 12px 28px -18px rgba(50, 52, 103, 0.65)" }}>
+            <div className="flex items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">
+
+              {/* Mobile: Drawer Trigger + logo */}
+              <div className="flex items-center gap-3 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="grid h-10 w-10 place-items-center rounded-xl border border-white/12 bg-white/8 text-white active:scale-95 transition-transform"
+                  aria-label="Open menu"
+                >
+                  <Menu className="h-5 w-5" />
+                </button>
+                <BrandMark compact href={dashboardHref} />
+              </div>
+
+              {/* Desktop: page title */}
+              <div className="hidden min-w-0 flex-1 lg:block">
+                <p className="text-[10px] font-bold uppercase tracking-[0.32em] text-[#d4eef7]/85">
+                  {requiresWorkspaceSetup || requiresWorkspaceJoin ? "Workspace setup required" : "Live operations"}
+                </p>
+                <div className="mt-1 flex items-center gap-3">
+                  <h1 className="font-display text-2xl tracking-[-0.05em] text-white">
+                    {currentItem?.label ?? "Office Ledger"}
+                  </h1>
+                </div>
+              </div>
+
+              {/* Right actions */}
+              <div className="flex items-center gap-2">
+                {hasUnseenNotices && (
+                  <Link
+                    href="/notices"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white ring-1 ring-white/12 transition hover:bg-white/16"
+                    aria-label="New notices"
+                  >
+                    <span className="h-2 w-2 rounded-full bg-[#ffcf00] animate-pulse" />
+                  </Link>
+                )}
+                <Link
+                  href="/notices"
+                  className="hidden items-center gap-2 rounded-full border border-white/12 bg-white/8 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm shadow-sm transition hover:bg-white/16 hover:text-white lg:inline-flex relative"
+                  aria-label="Notices"
+                >
+                  <span className="relative">
+                    <Flag className="h-4 w-4" />
+                    {hasUnseenNotices && <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-[#ffcf00] animate-pulse" />}
+                  </span>
+                  <span>Notices</span>
+                </Link>
+              </div>
+            </div>
+          </header>
+
+          {/* Page content */}
+          <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:pb-10">
+            {children}
+          </main>
+        </div>
+      </div>
+
+      {/* ── Mobile Sidebar Drawer ────────────────────────── */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          {/* Backdrop */}
+          <div
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+
+          {/* Sidebar */}
+          <aside className="absolute bottom-0 left-0 top-0 w-[280px] animate-slide-right flex flex-col bg-[linear-gradient(180deg,rgba(17,17,34,0.98)_0%,rgba(50,52,103,0.96)_38%,rgba(65,54,99,0.94)_68%,rgba(10,88,92,0.9)_100%)] p-6 shadow-2xl border-r border-white/10">
+            <div className="mb-8 flex items-center justify-between">
+              <BrandMark href={dashboardHref} />
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="grid h-10 w-10 place-items-center rounded-xl border border-white/10 bg-white/8 text-[#d4eef7]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <nav className="flex-1 space-y-2">
+              {navItems.map((item) => (
+                <SidebarNavItem
+                  key={item.href}
+                  item={item}
+                  active={matchesPath(pathname, item.href)}
+                  collapsed={false}
+                  onClick={() => setMobileMenuOpen(false)}
+                />
+              ))}
+            </nav>
+
+            <div className="mt-auto border-t border-white/10 pt-6">
+              <div className="mb-4 rounded-xl bg-white/6 px-4 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.24em] text-[#d4eef7]/55">Account</p>
+                <p className="mt-0.5 truncate font-semibold text-white/88">{accountName}</p>
+              </div>
+              <button
+                onClick={handleLogout}
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 font-semibold text-rose-200 transition active:bg-white/8"
+              >
+                <LogOut className="h-5 w-5" />
+                Sign out
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}

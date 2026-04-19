@@ -1,0 +1,13 @@
+.DS_Store
+
+office-ledger-app/node_modules/
+office-ledger-app/.next/
+office-ledger-app/coverage/
+office-ledger-app/.vercel/
+office-ledger-app/*.tsbuildinfo
+office-ledger-app/.env
+office-ledger-app/.env.local
+office-ledger-app/.env.development.local
+office-ledger-app/.env.test.local
+office-ledger-app/.env.production.local
+!office-ledger-app/.env.example

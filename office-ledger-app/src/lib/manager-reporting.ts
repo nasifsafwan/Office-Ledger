@@ -1,0 +1,267 @@
+export const MANAGER_REPORT_PAGE_SIZES = [10, 20, 50] as const;
+export const DEFAULT_MANAGER_REPORT_PAGE_SIZE = MANAGER_REPORT_PAGE_SIZES[1];
+
+export type ManagerTrackerStatus = "present" | "late" | "remote" | "on_leave" | "absent";
+
+export const MANAGER_TRACKER_STATUS_LABELS: Record<ManagerTrackerStatus, string> = {
+  present: "Present",
+  late: "Late",
+  remote: "Remote",
+  on_leave: "On leave",
+  absent: "Absent",
+};
+
+export interface ManagerReportPagination {
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+}
+
+export interface ManagerReportFilters {
+  departments: string[];
+  designations: string[];
+}
+
+export interface EmployeeMasterchartRow {
+  userId: string;
+  employeeId: string;
+  name: string;
+  designation: string | null;
+  department: string | null;
+  joiningDate: string | null;
+  contactNumber: string | null;
+  email: string;
+}
+
+export interface DailyTrackerRow {
+  userId: string;
+  employeeId: string;
+  name: string;
+  role: "employee" | "manager";
+  designation: string | null;
+  department: string | null;
+  checkIn: string | null;
+  checkOut: string | null;
+  status: ManagerTrackerStatus;
+  managerApproved: boolean;
+  approvalRequired: boolean;
+  note: string | null;
+}
+
+export interface EmployeeMasterchartResponse {
+  data: EmployeeMasterchartRow[];
+  filters: ManagerReportFilters;
+  pagination: ManagerReportPagination;
+  summary: {
+    totalEmployees: number;
+    filteredEmployees: number;
+  };
+}
+
+export type EmployeeTaskStatus = "backlog" | "todo" | "in_progress" | "done" | "blocked";
+export type EmployeeTaskPriority = "low" | "medium" | "high" | "urgent";
+export type EmployeeComplaintStatus = "new" | "reviewing" | "resolved";
+export type EmployeeComplaintCategory = "office_issue" | "hr_issue" | "technical_issue" | "management_issue";
+
+export interface EmployeeProfileIdentity {
+  userId: string;
+  employeeId: string;
+  name: string;
+  email: string;
+  contactNumber: string | null;
+  department: string | null;
+  designation: string | null;
+  joiningDate: string | null;
+}
+
+export interface EmployeeWorkingHoursEntry {
+  attendanceId: string;
+  date: string;
+  checkIn: string | null;
+  checkOut: string | null;
+  totalMinutes: number;
+}
+
+export interface EmployeeAttendanceEntry {
+  attendanceId: string;
+  date: string;
+  status: ManagerTrackerStatus;
+  checkIn: string | null;
+  checkOut: string | null;
+  note: string | null;
+  managerApproved: boolean;
+  approvalRequired: boolean;
+  isEarlyLeave: boolean;
+  earlyLeaveReason: string | null;
+  trackedMinutes: number | null;
+}
+
+export interface EmployeeTaskEntry {
+  taskId: string;
+  title: string;
+  description: string | null;
+  priority: EmployeeTaskPriority;
+  status: EmployeeTaskStatus;
+  deadline: string;
+  assignedToName: string;
+  assignedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmployeeComplaintEntry {
+  complaintId: string;
+  title: string;
+  description: string;
+  category: EmployeeComplaintCategory;
+  status: EmployeeComplaintStatus;
+  authorLabel: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmployeeMeetingEntry {
+  meetingId: string;
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  description: string | null;
+  meetingLink: string | null;
+  organizerName: string;
+  conflictWithPrayer: boolean;
+  conflictWithMeeting: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmployeeProfileResponse {
+  employee: EmployeeProfileIdentity;
+  employment: {
+    monthsSinceJoined: number;
+    daysSinceJoined: number;
+    totalAttendanceDays: number;
+    totalAssignedTasks: number;
+    totalComplaints: number;
+    totalMeetings: number;
+  };
+  attendance: {
+    counts: Record<ManagerTrackerStatus, number>;
+    records: EmployeeAttendanceEntry[];
+  };
+  workingHours: {
+    totalMinutes: number;
+    averageMinutesPerCompletedDay: number;
+    completedDays: number;
+    mostRecentCheckIn: string | null;
+    mostRecentCheckOut: string | null;
+    history: EmployeeWorkingHoursEntry[];
+  };
+  tasks: {
+    total: number;
+    open: number;
+    done: number;
+    blocked: number;
+    records: EmployeeTaskEntry[];
+  };
+  complaints: {
+    total: number;
+    open: number;
+    resolved: number;
+    reviewing: number;
+    records: EmployeeComplaintEntry[];
+  };
+  meetings: {
+    total: number;
+    records: EmployeeMeetingEntry[];
+  };
+}
+
+export interface DailyTrackerResponse {
+  data: DailyTrackerRow[];
+  filters: ManagerReportFilters & {
+    selectedDate: string;
+    officeTimezone: string;
+    officeEndTime: string;
+    requireManagerApproval: boolean;
+    isToday: boolean;
+  };
+  pagination: ManagerReportPagination;
+  summary: {
+    totalEmployees: number;
+    filteredEmployees: number;
+    checkedInCount: number;
+    pendingApprovalCount: number;
+    activeSessionCount: number;
+    statusCounts: Partial<Record<ManagerTrackerStatus, number>>;
+  };
+}
+
+export function parsePositiveInt(
+  value: string | null,
+  fallback: number,
+  options?: { min?: number; max?: number },
+) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) {
+    return fallback;
+  }
+
+  const min = options?.min ?? Number.MIN_SAFE_INTEGER;
+  const max = options?.max ?? Number.MAX_SAFE_INTEGER;
+
+  if (parsed < min || parsed > max) {
+    return fallback;
+  }
+
+  return parsed;
+}
+
+export function normalizeFilterValue(value: string | null) {
+  if (!value) {
+    return undefined;
+  }
+
+  const normalized = value.trim();
+  if (!normalized || normalized.toLowerCase() === "all") {
+    return undefined;
+  }
+
+  return normalized;
+}
+
+export function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function normalizeTextField(value: string | null | undefined) {
+  const normalized = value?.trim();
+  return normalized ? normalized : null;
+}
+
+export function buildPagination(page: number, pageSize: number, totalItems: number): ManagerReportPagination {
+  return {
+    page,
+    pageSize,
+    totalItems,
+    totalPages: totalItems > 0 ? Math.ceil(totalItems / pageSize) : 1,
+  };
+}
+
+export function formatDateKeyInTimeZone(date: Date, timeZone: string) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+export function normalizeDateKey(value: string | null, fallback: string) {
+  if (!value) {
+    return fallback;
+  }
+
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
+}

@@ -1,0 +1,79 @@
+export type UserRole = 'superadmin' | 'manager' | 'employee';
+
+export interface IUser {
+  _id: string;
+  name: string;
+  email: string;
+  password?: string;
+  employeeId: string;
+  role: UserRole;
+  organizationId?: string;
+  locationId?: string;
+  designation?: string;
+  department?: string;
+  phone?: string;
+  createdAt: Date;
+}
+
+export interface IOrganization {
+  _id: string;
+  name: string;
+  billingEmail: string;
+  isActive: boolean;
+  createdAt: Date;
+}
+
+export interface ILocation {
+  _id: string;
+  organizationId: string;
+  name: string;
+  address?: string;
+  timezone: string;
+  officeStartTime?: string;
+  officeEndTime?: string;
+  lateThresholdMinutes?: number;
+  weekendDays?: number[];
+  remoteDaysPerWeek?: number;
+  requireManagerApproval?: boolean;
+  scheduledBreaks?: {
+    id: string;
+    name: string;
+    start: string;
+    end: string;
+    category: "prayer" | "lunch" | "focus" | "other";
+  }[];
+  managerId: string;
+  inviteCode: string;
+  capacity?: number;
+  isActive: boolean;
+  createdAt: Date;
+}
+
+export interface ITask {
+  _id: string;
+  locationId: string;
+  title: string;
+  description?: string;
+  priority: "low" | "medium" | "high" | "urgent";
+  status: "backlog" | "todo" | "in_progress" | "done" | "blocked";
+  deadline: string;
+  assignedToName: string;
+  assignedByName: string;
+  createdAt: Date;
+}
+
+export interface IMeeting {
+  _id: string;
+  locationId: string;
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  description?: string;
+  meetingLink?: string;
+  organizerId: string;
+  organizerName: string;
+  conflictWithPrayer: boolean;
+  conflictWithMeeting: boolean;
+  createdAt: Date;
+}
